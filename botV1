@@ -1,0 +1,256 @@
+const { 
+    Client, 
+    GatewayIntentBits, 
+    Partials,
+    REST,
+    Routes,
+    SlashCommandBuilder,
+    PermissionFlagsBits,
+    ChannelType,
+    EmbedBuilder,
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle
+} = require("discord.js");
+const fs = require("fs");
+
+const client = new Client({
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+    partials: [Partials.Channel]
+});
+
+// ===== CONFIG STORAGE =====
+let config = {}; // guildId: { priorityChannel, priorityLog, ticketCategory, ticketLog, infractionChannel, infractionLog }
+
+if(fs.existsSync('./config.json')){
+    config = JSON.parse(fs.readFileSync('./config.json', 'utf8'));
+}
+
+function saveConfig(){
+    fs.writeFileSync('./config.json', JSON.stringify(config, null, 2));
+}
+
+// ===== READY =====
+client.once("ready", async () => {
+    console.log(`Logged in as ${client.user.tag}`);
+});
+
+// ===== REGISTER SLASH COMMANDS =====
+const commands = [
+    new SlashCommandBuilder()
+        .setName('setchannel')
+        .setDescription('Set main channel for a system')
+        .addStringOption(option =>
+            option.setName('system')
+                .setDescription('System: priority | tickets | infractions')
+                .setRequired(true)
+                .addChoices(
+                    {name:'priority', value:'priority'},
+                    {name:'tickets', value:'tickets'},
+                    {name:'infractions', value:'infractions'}
+                ))
+        .addChannelOption(option =>
+            option.setName('channel')
+                .setDescription('Channel to set')
+                .setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('setlogchannel')
+        .setDescription('Set log channel for a system')
+        .addStringOption(option =>
+            option.setName('system')
+                .setDescription('System: priority | tickets | infractions')
+                .setRequired(true)
+                .addChoices(
+                    {name:'priority', value:'priority'},
+                    {name:'tickets', value:'tickets'},
+                    {name:'infractions', value:'infractions'}
+                ))
+        .addChannelOption(option =>
+            option.setName('channel')
+                .setDescription('Log channel to set')
+                .setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('priority')
+        .setDescription('Create a priority request')
+        .addStringOption(option => option.setName('scenario').setDescription('Scenario').setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('ticket')
+        .setDescription('Open a ticket')
+        .addStringOption(option => option.setName('type').setDescription('Ticket type').setRequired(true)
+            .addChoices(
+                {name:'Support', value:'support'},
+                {name:'Report', value:'report'},
+                {name:'Appeal', value:'appeal'},
+                {name:'Other', value:'other'}
+            )),
+    new SlashCommandBuilder()
+        .setName('warn')
+        .setDescription('Warn a member')
+        .addUserOption(option => option.setName('user').setDescription('Target').setRequired(true))
+        .addStringOption(option => option.setName('reason').setDescription('Reason').setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('infractions')
+        .setDescription('View infractions for a user')
+        .addUserOption(option => option.setName('user').setDescription('Target').setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('roster')
+        .setDescription('View all staff/members')
+];
+
+// ===== REGISTER COMMANDS =====
+client.on('ready', async () => {
+    const rest = new REST({ version: '10' }).setToken('YOUR_BOT_TOKEN');
+    try {
+        await rest.put(
+            Routes.applicationCommands(client.user.id),
+            { body: commands.map(c=>c.toJSON()) }
+        );
+        console.log('Slash commands registered.');
+    } catch(err){ console.error(err); }
+});
+
+// ===== SLASH COMMAND HANDLER =====
+client.on('interactionCreate', async interaction => {
+    if(!interaction.isChatInputCommand() && !interaction.isButton()) return;
+
+    // ===== BUTTON HANDLER =====
+    if(interaction.isButton()){
+        const [action] = interaction.customId.split('-');
+        if(action === 'claim'){
+            const embed = EmbedBuilder.from(interaction.message.embeds[0])
+                .addFields({name:'Claimed By', value:interaction.user.toString()})
+                .setColor('Blue');
+            await interaction.update({embeds:[embed]});
+            const logChannel = interaction.guild.channels.cache.get(config[interaction.guild.id]?.ticketLog);
+            if(logChannel) logChannel.send(`📌 Ticket claimed by ${interaction.user}`);
+        }
+        if(action === 'close'){
+            const logChannel = interaction.guild.channels.cache.get(config[interaction.guild.id]?.ticketLog);
+            if(logChannel) logChannel.send(`🔒 Ticket closed by ${interaction.user}`);
+            await interaction.reply({content:'Closing ticket...', ephemeral:true});
+            setTimeout(()=>interaction.channel.delete().catch(()=>{}),3000);
+        }
+        if(action === 'accept'){
+            const embed = EmbedBuilder.from(interaction.message.embeds[0])
+                .setColor('Green')
+                .addFields({name:'Status', value:`Accepted by ${interaction.user}`});
+            await interaction.update({embeds:[embed], components:[]});
+            const logChannel = interaction.guild.channels.cache.get(config[interaction.guild.id]?.priorityLog);
+            if(logChannel) logChannel.send(`✅ Priority accepted by ${interaction.user}`);
+        }
+        if(action === 'deny'){
+            const embed = EmbedBuilder.from(interaction.message.embeds[0])
+                .setColor('Grey')
+                .addFields({name:'Status', value:`Denied by ${interaction.user}`});
+            await interaction.update({embeds:[embed], components:[]});
+            const logChannel = interaction.guild.channels.cache.get(config[interaction.guild.id]?.priorityLog);
+            if(logChannel) logChannel.send(`❌ Priority denied by ${interaction.user}`);
+        }
+        return;
+    }
+
+    // ===== COMMANDS =====
+    const { commandName } = interaction;
+
+    // --- SET CHANNEL ---
+    if(commandName === 'setchannel'){
+        const system = interaction.options.getString('system');
+        const channel = interaction.options.getChannel('channel');
+        if(!config[interaction.guild.id]) config[interaction.guild.id]={};
+        if(system==='priority') config[interaction.guild.id].priorityChannel = channel.id;
+        if(system==='tickets') config[interaction.guild.id].ticketCategory = channel.id;
+        if(system==='infractions') config[interaction.guild.id].infractionChannel = channel.id;
+        saveConfig();
+        return interaction.reply(`✅ ${system} channel set to ${channel}`);
+    }
+
+    // --- SET LOG CHANNEL ---
+    if(commandName === 'setlogchannel'){
+        const system = interaction.options.getString('system');
+        const channel = interaction.options.getChannel('channel');
+        if(!config[interaction.guild.id]) config[interaction.guild.id]={};
+        if(system==='priority') config[interaction.guild.id].priorityLog = channel.id;
+        if(system==='tickets') config[interaction.guild.id].ticketLog = channel.id;
+        if(system==='infractions') config[interaction.guild.id].infractionLog = channel.id;
+        saveConfig();
+        return interaction.reply(`📜 ${system} log channel set to ${channel}`);
+    }
+
+    // --- PRIORITY ---
+    if(commandName==='priority'){
+        const scenario = interaction.options.getString('scenario');
+        const chId = config[interaction.guild.id]?.priorityChannel;
+        if(!chId) return interaction.reply('⚠️ Priority channel not set.');
+        const ch = interaction.guild.channels.cache.get(chId);
+        const embed = new EmbedBuilder()
+            .setTitle('🚨 Priority Request')
+            .setDescription(`User: ${interaction.user}\nScenario: ${scenario}`)
+            .setColor('Red');
+        const row = new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('accept-priority').setLabel('Accept').setStyle(ButtonStyle.Success),
+            new ButtonBuilder().setCustomId('deny-priority').setLabel('Deny').setStyle(ButtonStyle.Danger)
+        );
+        ch.send({embeds:[embed], components:[row]});
+        return interaction.reply({content:'✅ Priority request sent!', ephemeral:true});
+    }
+
+    // --- TICKET ---
+    if(commandName==='ticket'){
+        const type = interaction.options.getString('type');
+        const categoryId = config[interaction.guild.id]?.ticketCategory;
+        if(!categoryId) return interaction.reply('⚠️ Ticket category not set.');
+        const channel = await interaction.guild.channels.create({
+            name:`${type}-${interaction.user.username}`,
+            type:ChannelType.GuildText,
+            parent:categoryId,
+            permissionOverwrites:[
+                {id:interaction.guild.id, deny:[PermissionFlagsBits.ViewChannel]},
+                {id:interaction.user.id, allow:[PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]}
+            ]
+        });
+        const embed = new EmbedBuilder()
+            .setTitle('🎟 Ticket Opened')
+            .setColor('Green')
+            .setDescription(`**User:** ${interaction.user}\n**Type:** ${type}\n**Created At:** <t:${Math.floor(Date.now()/1000)}:F>\nPlease provide all details for staff assistance.`)
+            .addFields({name:'Status', value:'🟢 Open'});
+        const row = new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId('claim-ticket').setLabel('Claim').setStyle(ButtonStyle.Primary),
+            new ButtonBuilder().setCustomId('close-ticket').setLabel('Close').setStyle(ButtonStyle.Danger)
+        );
+        await channel.send({content:`${interaction.user}`, embeds:[embed], components:[row]});
+        return interaction.reply({content:`✅ Ticket created: ${channel}`, ephemeral:true});
+    }
+
+    // --- WARN ---
+    if(commandName==='warn'){
+        const user = interaction.options.getUser('user');
+        const reason = interaction.options.getString('reason');
+        const chId = config[interaction.guild.id]?.infractionChannel;
+        const logId = config[interaction.guild.id]?.infractionLog;
+        if(!chId) return interaction.reply('⚠️ Infraction channel not set.');
+        const ch = interaction.guild.channels.cache.get(chId);
+        const embed = new EmbedBuilder()
+            .setTitle('⚖️ Warning Issued')
+            .setColor('Orange')
+            .setDescription(`User: ${user}\nBy: ${interaction.user}\nReason: ${reason}\nTime: <t:${Math.floor(Date.now()/1000)}:F>`);
+        ch.send({embeds:[embed]});
+        if(logId){
+            const logCh = interaction.guild.channels.cache.get(logId);
+            if(logCh) logCh.send(`⚖️ ${user.tag} warned by ${interaction.user.tag} | Reason: ${reason}`);
+        }
+        return interaction.reply({content:'✅ Warning issued', ephemeral:true});
+    }
+
+    // --- INFRACTIONS ---
+    if(commandName==='infractions'){
+        const user = interaction.options.getUser('user');
+        return interaction.reply({content:`⚖️ Infractions for ${user.tag} not implemented yet`, ephemeral:true});
+    }
+
+    // --- ROSTER ---
+    if(commandName==='roster'){
+        return interaction.reply({content:'👮 Roster not implemented yet', ephemeral:true});
+    }
+});
+
+client.login("MTQ4NjIyMjEyNjQ1MjE3OTA4NQ.G2-o7Y.CBaO8ersdb6l5-GIbVx-AoSi3YriyJj0LTZ4AA");
